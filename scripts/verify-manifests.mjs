@@ -12,9 +12,12 @@ const FIXED_HOST_PERMISSIONS = [
 ]
 const DEFAULT_API_ENDPOINT = 'https://service.lhdao.top/graphql'
 const DEFAULT_WEB_ENDPOINT = 'https://app.lhdao.top'
+/** Lighthouse 3.0 beta profile; the build identity (name, key) follows it. */
+export const LIGHTHOUSE3_API_ENDPOINT =
+  'https://app.lhdaobeta.top/lighthouse3.0/api/v3'
 const RELEASE_ENDPOINT_PROFILES = [
   [DEFAULT_API_ENDPOINT, DEFAULT_WEB_ENDPOINT],
-  ['https://app.lhdaobeta.top/lighthouse3.0/api/v3', 'https://app.lhdaobeta.top/lighthouse3.0'],
+  [LIGHTHOUSE3_API_ENDPOINT, 'https://app.lhdaobeta.top/lighthouse3.0'],
   [
     'https://service.lhdaobeta.top/graphql',
     'https://app.lhdaobeta.top',

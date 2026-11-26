@@ -1,7 +1,7 @@
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'wxt'
 // @ts-expect-error -- Node ESM release helper intentionally has no TS surface.
-import { resolveEndpointPolicy } from './scripts/verify-manifests.mjs'
+import * as releasePolicy from './scripts/verify-manifests.mjs'
 
 // ── env resolution ───────────────────────────────────────────────────
 //
@@ -20,19 +20,29 @@ import { resolveEndpointPolicy } from './scripts/verify-manifests.mjs'
 // 有就聚焦、没有才新建"——chrome.tabs.query({url}) 读标签 URL 必须有对应域名的
 // host 权限(否则 tab.url 被抹掉,查不到)。只加自己的 web 域,维持最小权限。
 // (beta 构建自动是 app.lhdaobeta.top,prod 是 app.lhdao.top。)
-const endpointPolicy = resolveEndpointPolicy(process.env)
+const endpointPolicy = releasePolicy.resolveEndpointPolicy(process.env)
 const API_ENDPOINT = endpointPolicy.apiEndpoint
 const WEB_ENDPOINT = endpointPolicy.webEndpoint
 const API_HOST_PATTERN = endpointPolicy.apiHostPattern
 const WEB_HOST_PATTERN = endpointPolicy.webHostPattern
 
-// ── 固定扩展 ID（manifest key）──────────────────────────────────────────
-// unpacked 安装默认按「安装绝对路径哈希」派生 ID，每台机器都不同；而部署环境
-// （如 Lighthouse 3.0 beta 的 LH_PLUGIN_EXTENSION_ORIGIN）需要对插件身份做
-// 服务端 Origin 白名单。钉入公钥后 ID 恒为 hmlelcjpccbfkojdgpnneglfefodhmil，
-// 与安装路径无关。私钥 lhdao-extension.pem 不入仓库，仅 CRX 打包/商店发布时用。
-const MANIFEST_KEY =
-  'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxJ95CDdw7zpZfVKGuzZSkJvbTbeHIyjzUHANd+Nm7HQ2SvJbmZrOzo0MsJcut6It0c85fF9QTMf+ZWhCDoBwWEUxKaSCsC3HQNsOFNMtGtHZ7FbiNjtT0RQmMjfd1l1B59/se6LkRktdUF4RUsNbRDHA98KJQENvQ9nuR+Glu2AzjLYwy4a06DIPBcxNJJNRSxwJCzrzxg+A0UKzFw+tYtgElpxen4Cm/NDOKmlHH4y1MAvNCrvqroYNONxBhYv8IzFxN4s2T68RDQfaEbx7xDiDTgAKJTiNZGntRezZRrGsF78CPyiZmObj+czrAKDwupozCiVin3pfy5194Qt+QwIDAQAB'
+// ── Lighthouse 3.0 测试版构建档案 ───────────────────────────────────────
+// 仅当 API 端点是 Lighthouse 3.0 beta 时生效;production / beta(GraphQL)
+// 的 manifest 保持原样。商店里的生产版条目(ID nnedcjll…)不带 key、ID 由商店
+// 首次上传时分配——它若带上别的 key 上传会被拒收,所以这里绝不能无条件写入。
+//
+//   - name : 带 Beta 后缀,和生产版在同一浏览器并存时可区分。工具栏悬停标题
+//            取自 popup 的 <title>,不随档案变。
+//   - key  : unpacked 安装默认按「安装绝对路径哈希」派生 ID,每台机器都不同;
+//            而部署环境(LH_PLUGIN_EXTENSION_ORIGIN)对插件 Origin 做服务端
+//            白名单。钉入公钥后 ID 恒为 hmlelcjpccbfkojdgpnneglfefodhmil,
+//            与安装路径无关,开发者模式加载和商店安装是同一身份。私钥不入
+//            仓库,仅 CRX 打包时用。
+const isLighthouse3 = API_ENDPOINT === releasePolicy.LIGHTHOUSE3_API_ENDPOINT
+const EXTENSION_NAME = isLighthouse3 ? 'Lighthouse Beta' : 'Lighthouse'
+const MANIFEST_KEY = isLighthouse3
+  ? 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxJ95CDdw7zpZfVKGuzZSkJvbTbeHIyjzUHANd+Nm7HQ2SvJbmZrOzo0MsJcut6It0c85fF9QTMf+ZWhCDoBwWEUxKaSCsC3HQNsOFNMtGtHZ7FbiNjtT0RQmMjfd1l1B59/se6LkRktdUF4RUsNbRDHA98KJQENvQ9nuR+Glu2AzjLYwy4a06DIPBcxNJJNRSxwJCzrzxg+A0UKzFw+tYtgElpxen4Cm/NDOKmlHH4y1MAvNCrvqroYNONxBhYv8IzFxN4s2T68RDQfaEbx7xDiDTgAKJTiNZGntRezZRrGsF78CPyiZmObj+czrAKDwupozCiVin3pfy5194Qt+QwIDAQAB'
+  : undefined
 
 // See https://wxt.dev/api/config.html
 export default defineConfig({
@@ -41,9 +51,9 @@ export default defineConfig({
   outDir: '.output',
 
   manifest: () => ({
-    name: 'Lighthouse',
+    name: EXTENSION_NAME,
     description: 'Complete Lighthouse engagement tasks',
-    key: MANIFEST_KEY,
+    ...(MANIFEST_KEY ? { key: MANIFEST_KEY } : {}),
     permissions: ['storage', 'alarms'],
     host_permissions: [
       ...new Set([
