@@ -26,6 +26,14 @@ const WEB_ENDPOINT = endpointPolicy.webEndpoint
 const API_HOST_PATTERN = endpointPolicy.apiHostPattern
 const WEB_HOST_PATTERN = endpointPolicy.webHostPattern
 
+// ── 固定扩展 ID（manifest key）──────────────────────────────────────────
+// unpacked 安装默认按「安装绝对路径哈希」派生 ID，每台机器都不同；而部署环境
+// （如 Lighthouse 3.0 beta 的 LH_PLUGIN_EXTENSION_ORIGIN）需要对插件身份做
+// 服务端 Origin 白名单。钉入公钥后 ID 恒为 hmlelcjpccbfkojdgpnneglfefodhmil，
+// 与安装路径无关。私钥 lhdao-extension.pem 不入仓库，仅 CRX 打包/商店发布时用。
+const MANIFEST_KEY =
+  'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxJ95CDdw7zpZfVKGuzZSkJvbTbeHIyjzUHANd+Nm7HQ2SvJbmZrOzo0MsJcut6It0c85fF9QTMf+ZWhCDoBwWEUxKaSCsC3HQNsOFNMtGtHZ7FbiNjtT0RQmMjfd1l1B59/se6LkRktdUF4RUsNbRDHA98KJQENvQ9nuR+Glu2AzjLYwy4a06DIPBcxNJJNRSxwJCzrzxg+A0UKzFw+tYtgElpxen4Cm/NDOKmlHH4y1MAvNCrvqroYNONxBhYv8IzFxN4s2T68RDQfaEbx7xDiDTgAKJTiNZGntRezZRrGsF78CPyiZmObj+czrAKDwupozCiVin3pfy5194Qt+QwIDAQAB'
+
 // See https://wxt.dev/api/config.html
 export default defineConfig({
   modules: ['@wxt-dev/module-react'],
@@ -35,6 +43,7 @@ export default defineConfig({
   manifest: () => ({
     name: 'Lighthouse',
     description: 'Complete Lighthouse engagement tasks',
+    key: MANIFEST_KEY,
     permissions: ['storage', 'alarms'],
     host_permissions: [
       ...new Set([
