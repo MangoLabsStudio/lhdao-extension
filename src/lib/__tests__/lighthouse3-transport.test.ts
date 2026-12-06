@@ -780,3 +780,51 @@ it.each([
     } else expect(remove).not.toHaveBeenCalled()
   }
 })
+
+it('signs the exact current-user analytics read and capture body on the beta REST profile', async () => {
+  const { lighthouse3Operation } = await import('../lighthouse3-transport')
+  const { signPluginRequest } = await import('../request-signing')
+  const input = { captureId: 'capture', metrics: { activeFollowers: null } }
+  for (const [name, suffix, id, body, response] of [
+    [
+      'MyXAnalytics',
+      'status',
+      'read',
+      {},
+      { completed: false, twitterUserId: '1', twitterUsername: 'a' },
+    ],
+    [
+      'SaveXAnalytics',
+      'save',
+      'save',
+      input,
+      { savedAt: '2026-12-05T23:00:00Z' },
+    ],
+  ] as const) {
+    const send = vi.fn(
+      async () => new Response(JSON.stringify({ data: response })),
+    )
+    vi.stubGlobal('fetch', send)
+    const result = await lighthouse3Operation(endpoint, name, { input })
+    expect(result).toEqual({
+      [name === 'MyXAnalytics' ? 'myXAnalytics' : 'saveXAnalytics']: response,
+    })
+    expect(send).toHaveBeenCalledWith(
+      endpoint + '/plugin/x-analytics/' + suffix,
+      expect.objectContaining({
+        body: JSON.stringify(body),
+        credentials: 'omit',
+        redirect: 'error',
+      }),
+    )
+    expect(signPluginRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: expect.objectContaining({
+          id: 'lh3.x-analytics.' + id + '.v1',
+          document: 'POST /api/v3/plugin/x-analytics/' + suffix,
+        }),
+        variables: { acceptedReceiptId: 'self', input: body },
+      }),
+    )
+  }
+})

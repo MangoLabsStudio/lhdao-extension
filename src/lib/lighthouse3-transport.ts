@@ -3,10 +3,8 @@ import { getOrCreateDeviceIdentity } from './device-key'
 import { signPluginRequest } from './request-signing'
 import { localStore } from './storage'
 
-/** Explicit build profile only; existing production/beta GraphQL builds stay unchanged. */
-export function isLighthouse3Endpoint(endpoint: string): boolean {
-  return endpoint === 'https://app.lhdaobeta.top/lighthouse3.0/api/v3'
-}
+import { isLighthouse3Endpoint } from './lighthouse3-endpoint'
+export { isLighthouse3Endpoint } from './lighthouse3-endpoint'
 
 export function pairingPage(
   webEndpoint: string,
@@ -36,6 +34,7 @@ export async function lighthouse3Post(
       name: string
       document: string
       variables: unknown
+      permission?: 'read' | 'capture'
     }
   } = {},
 ): Promise<unknown> {
@@ -53,7 +52,7 @@ export async function lighthouse3Post(
         operationName: op.name,
         document: op.document,
         documentSha256: await sha256Hex(op.document),
-        permission: 'read',
+        permission: op.permission ?? 'read',
         version: 1,
       },
       variables: op.variables,
@@ -336,6 +335,28 @@ export async function lighthouse3Operation(
 ): Promise<unknown> {
   if (['CreateExtensionPairing', 'PollExtensionPairing'].includes(operation))
     return lighthouse3Pairing(endpoint, operation, variables, signal)
+  if (operation === 'MyXAnalytics' || operation === 'SaveXAnalytics') {
+    const save = operation === 'SaveXAnalytics'
+    const input = save ? (variables as { input?: unknown })?.input : {}
+    if (!input || typeof input !== 'object' || Array.isArray(input))
+      throw new Lighthouse3Error('X_ANALYTICS_INCOMPLETE')
+    const path = save ? 'plugin/x-analytics/save' : 'plugin/x-analytics/status'
+    const data = await lighthouse3Post(endpoint, path, input, {
+      signal,
+      operation: {
+        id: save ? 'lh3.x-analytics.save.v1' : 'lh3.x-analytics.read.v1',
+        name: operation,
+        document: 'POST /api/v3/' + path,
+        variables: { acceptedReceiptId: 'self', input },
+        permission: save ? 'capture' : 'read',
+      },
+    })
+    if (!data || typeof data !== 'object' ||
+        (save ? !('savedAt' in data && typeof data.savedAt === 'string') :
+          !('completed' in data && typeof data.completed === 'boolean' && 'twitterUsername' in data && 'twitterUserId' in data)))
+      throw new Lighthouse3Error('LH3_RESPONSE_INVALID')
+    return save ? { saveXAnalytics: data } : { myXAnalytics: data }
+  }
   if (operation === 'Me') return { me: (await received(endpoint, signal)).me }
   if (
     [

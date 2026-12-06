@@ -1,4 +1,4 @@
-import { isLighthouse3Endpoint, lighthouse3Operation } from './lighthouse3-transport'
+import { Lighthouse3Error, isLighthouse3Endpoint, lighthouse3Operation } from './lighthouse3-transport'
 import { getOrCreateDeviceIdentity } from './device-key'
 import { API_ENDPOINT } from './env'
 import { parseRetryAfterMs } from './gql-backoff'
@@ -115,7 +115,16 @@ export async function gql<TResult, TVars = Record<string, unknown>>(
 
   try {
     if (isLighthouse3Endpoint(API_ENDPOINT)) {
-      return await waitForDeadline(() => lighthouse3Operation(API_ENDPOINT, opts?.operationName ?? inferOperationName(query) ?? '', variables ?? {}, controller.signal)) as TResult
+      const op = opts?.operationName ?? inferOperationName(query) ?? ''
+      try {
+        return await waitForDeadline(() => lighthouse3Operation(API_ENDPOINT, op, variables ?? {}, controller.signal)) as TResult
+      } catch (error) {
+        if ((op === 'MyXAnalytics' || op === 'SaveXAnalytics') && error instanceof Lighthouse3Error) {
+          const needsPairing = error.code === 'PLUGIN_NOT_CONNECTED' || error.httpStatus === 401
+          throw new GqlError(error.code, [{ message: error.code }], error.httpStatus, needsPairing ? 'CLIENT' : 'HTTP')
+        }
+        throw error
+      }
     }
     const token = opts?.anonymous
       ? null

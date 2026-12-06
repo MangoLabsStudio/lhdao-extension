@@ -10,7 +10,8 @@
 // 不碰 token、不发网络、不读页面数据,纯存在性宣告。
 // ─────────────────────────────────────────────────────────────────────────
 
-import { WEB_ENDPOINT, WEB_MATCH_PATTERN } from '@/lib/env'
+import { isLighthouse3Endpoint } from '@/lib/lighthouse3-endpoint'
+import { API_ENDPOINT, WEB_ENDPOINT, WEB_MATCH_PATTERN } from '@/lib/env'
 
 const MARK_ATTR = 'data-lhdao-ext'
 const LIGHTHOUSE_ORIGIN = new URL(WEB_ENDPOINT).origin
@@ -44,7 +45,9 @@ export default defineContentScript({
           {
             __lhdaoExtPong__: true,
             version,
-            capabilities: ['x-analytics-auto-capture'],
+            capabilities: isLighthouse3Endpoint(API_ENDPOINT)
+              ? ['x-analytics-auto-capture', 'lh3-x-analytics']
+              : ['x-analytics-auto-capture'],
           },
           window.location.origin,
         )
