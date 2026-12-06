@@ -107,6 +107,12 @@ import type {
   PromoteAction,
   SubmitErrorCode,
 } from '@/types/messages'
+import { API_ENDPOINT as connectionEndpoint } from '../lib/env'
+import {
+  isLighthouse3Endpoint,
+  pairingPage,
+  resumeLighthouse3Proof,
+} from '../lib/lighthouse3-transport'
 
 const ALARM_NAME = 'lhdao-sync'
 const RAW_CAPTURE_TTL_MS = 10 * 60 * 1000
@@ -796,13 +802,19 @@ export async function readSidebarData(): Promise<
   Extract<MsgResponse, { type: 'sidebar-data' }>
 > {
   const snapshot = await readOwnedSessionSnapshot(async () => {
-    const [profile, tweetCampaigns, lighthouseSelectedStatus] =
+    const [profile, tweetCampaigns, lighthouseSelectedStatus, activeCampaigns] =
       await Promise.all([
         sessionStore.get('userProfile'),
         sessionStore.get('tweetCampaigns'),
         sessionStore.get('lighthouseSelectedStatus'),
+        sessionStore.get('activeCampaigns'),
       ])
-    return { profile, tweetCampaigns, lighthouseSelectedStatus }
+    return {
+      profile,
+      tweetCampaigns,
+      lighthouseSelectedStatus,
+      activeCampaigns,
+    }
   })
   const tokenConfigured = !!snapshot.token
   if (!snapshot.owned || !snapshot.value) {
@@ -822,6 +834,7 @@ export async function readSidebarData(): Promise<
     type: 'sidebar-data',
     profile: profile ?? null,
     tweetCampaigns: tweetCampaigns ?? null,
+    activeEngagementCount: snapshot.value.activeCampaigns?.length ?? 0,
     tokenConfigured,
     lighthouseSelectedStatus,
   }
@@ -831,19 +844,34 @@ export async function readPopupData(): Promise<
   Extract<MsgResponse, { type: 'popup-data' }>
 > {
   const snapshot = await readOwnedSessionSnapshot(async () => {
-    const [profile, map, lastSyncAt, lastSyncError, lastSyncHttpStatus] =
-      await Promise.all([
-        sessionStore.get('userProfile'),
-        sessionStore.get('tasksByTweetId'),
-        sessionStore.get('lastSyncAt'),
-        sessionStore.get('lastSyncError'),
-        sessionStore.get('lastSyncHttpStatus'),
-      ])
-    return { profile, map, lastSyncAt, lastSyncError, lastSyncHttpStatus }
+    const [
+      profile,
+      map,
+      byAuthor,
+      lastSyncAt,
+      lastSyncError,
+      lastSyncHttpStatus,
+    ] = await Promise.all([
+      sessionStore.get('userProfile'),
+      sessionStore.get('tasksByTweetId'),
+      sessionStore.get('tasksByAuthorHandle'),
+      sessionStore.get('lastSyncAt'),
+      sessionStore.get('lastSyncError'),
+      sessionStore.get('lastSyncHttpStatus'),
+    ])
+    return {
+      profile,
+      map,
+      byAuthor,
+      lastSyncAt,
+      lastSyncError,
+      lastSyncHttpStatus,
+    }
   })
   const empty = {
     profile: null,
     map: {} as Record<string, CampaignTaskCache[]>,
+    byAuthor: {} as Record<string, CampaignTaskCache[]>,
     lastSyncAt: null,
     lastSyncError: null,
     lastSyncHttpStatus: null,
@@ -855,6 +883,18 @@ export async function readPopupData(): Promise<
     if (arr.length > 0) {
       tweetCount += 1
       taskCount += arr.length
+    }
+  }
+  const countedFollows = new Set(
+    Object.values(values.map ?? {})
+      .flat()
+      .filter((task) => task.actionType === 'FOLLOW')
+      .map((task) => task.campaignId),
+  )
+  for (const task of Object.values(values.byAuthor ?? {}).flat()) {
+    if (task.actionType === 'FOLLOW' && !countedFollows.has(task.campaignId)) {
+      countedFollows.add(task.campaignId)
+      taskCount++
     }
   }
   return {
@@ -1369,7 +1409,7 @@ function buildTweetCampaignSummaries(
  *
  * 过滤:
  *  - 非 ENGAGEMENT 类型
- *  - 没有 targetUrl / tweetId
+ *  - 没有推文目标且不是有效账户目标的纯 FOLLOW
  *  - actions 全是 unsupported 类型
  */
 export function buildActiveCampaignSummaries(
@@ -1380,8 +1420,6 @@ export function buildActiveCampaignSummaries(
     if (c.type !== 'ENGAGEMENT' || c.platform !== 'X') continue
     const tweetId =
       c.tweetId ?? (c.targetUrl ? extractTweetIdFromUrl(c.targetUrl) : null)
-    if (!tweetId || !c.targetUrl) continue
-
     const supportedActions = c.actions.filter(isSupportedXAction)
     if (supportedActions.length === 0) continue
 
@@ -1389,6 +1427,18 @@ export function buildActiveCampaignSummaries(
     const actionTypes = Array.from(
       new Set(supportedActions.map((a) => a.actionType)),
     )
+
+    const followOnly = c.actions.every((a) => a.actionType === 'FOLLOW')
+    const followHandle = c.targetUsername
+      ?.trim()
+      .replace(/^@/, '')
+      .toLowerCase()
+    const validFollowTarget =
+      followOnly && !!followHandle && /^[a-z0-9_]{1,15}$/.test(followHandle)
+    if ((!tweetId || !c.targetUrl) && !validFollowTarget) continue
+    const targetUrl = validFollowTarget
+      ? `https://x.com/${followHandle}`
+      : c.targetUrl!
 
     // COMMENT 关键字提示
     const isCommentish = actionTypes.some(
@@ -1406,9 +1456,11 @@ export function buildActiveCampaignSummaries(
         supportedActions.reduce((acc, a) => acc + a.baseReward, 0),
       actionTypes,
       tweetId,
-      targetUrl: c.targetUrl,
+      targetUrl,
       authorName: c.tweetAuthorName ?? null,
-      authorHandle: c.tweetAuthorHandle ?? null,
+      authorHandle: validFollowTarget
+        ? followHandle!
+        : (c.tweetAuthorHandle ?? null),
       authorAvatar: c.tweetAuthorAvatar ?? null,
       tweetPreview,
       commentKeyword,
@@ -2175,27 +2227,30 @@ async function reportMappedCaptures(
           : { actionType: m.actionType, capturedAt }
     const merged = mergeAction(acc[m.campaignId], next)
     acc[m.campaignId] = merged // session 保留 commentText,供 verifyOnly 随签名提交
-    await gql<ReportEngagementCaptureResult>(
-      REPORT_ENGAGEMENT_CAPTURE_MUTATION,
-      {
-        input: {
-          campaignId: m.campaignId,
-          // 后端 CapturedActionInput 不接受每动作 commentText —— 剥掉,只发它认的
-          // 字段;评论正文走下面顶层 input.commentText(否则 GraphQL 校验整条上报被拒,
-          // 导致捕获没落库、验证提交 0 动作被拒)。
-          actions: merged.map((a) => ({
-            actionType: a.actionType,
-            ...(a.tweetId ? { tweetId: a.tweetId } : {}),
-            ...(a.handle ? { handle: a.handle } : {}),
-            ...(a.resultTweetId ? { resultTweetId: a.resultTweetId } : {}),
-            capturedAt: a.capturedAt,
-          })),
-          ...(m.commentText ? { commentText: m.commentText } : {}),
+    if (!isLighthouse3Endpoint(connectionEndpoint))
+      await gql<ReportEngagementCaptureResult>(
+        REPORT_ENGAGEMENT_CAPTURE_MUTATION,
+        {
+          input: {
+            campaignId: m.campaignId,
+            // 后端 CapturedActionInput 不接受每动作 commentText —— 剥掉,只发它认的
+            // 字段;评论正文走下面顶层 input.commentText(否则 GraphQL 校验整条上报被拒,
+            // 导致捕获没落库、验证提交 0 动作被拒)。
+            actions: merged.map((a) => ({
+              actionType: a.actionType,
+              ...(a.tweetId ? { tweetId: a.tweetId } : {}),
+              ...(a.handle ? { handle: a.handle } : {}),
+              ...(a.resultTweetId ? { resultTweetId: a.resultTweetId } : {}),
+              capturedAt: a.capturedAt,
+            })),
+            ...(m.commentText ? { commentText: m.commentText } : {}),
+          },
         },
-      },
-    )
+      )
     dbg(
-      'bg 上报成功',
+      isLighthouse3Endpoint(connectionEndpoint)
+        ? 'bg 捕获已缓存，等待验证提交'
+        : 'bg 上报成功',
       m.campaignId,
       merged.map((x) => x.actionType),
     )
@@ -2414,10 +2469,34 @@ async function reserveOnly(
  * 发奖仍在后端 worker(Phase3 Twitter 权威 / Phase4 插件权威),故 submit 只回
  * accepted/status,不返 reward —— UI 显"已提交,发放中",余额由 syncTasks 稍后刷新。
  */
+const v3Verifications = new Map<string, Promise<MsgResponse>>()
+
 async function verifyOnly(campaignId: string): Promise<MsgResponse> {
+  if (!isLighthouse3Endpoint(connectionEndpoint))
+    return verifyOnlyInner(campaignId)
+  const key = `${await localStore.get('apiToken')}:${campaignId}`
+  const existing = v3Verifications.get(key)
+  if (existing) return existing
+  const current = verifyOnlyInner(campaignId)
+  v3Verifications.set(key, current)
+  try {
+    return await current
+  } finally {
+    if (v3Verifications.get(key) === current) v3Verifications.delete(key)
+  }
+}
+
+async function verifyOnlyInner(campaignId: string): Promise<MsgResponse> {
   const generation = syncGeneration
   const token = await localStore.get('apiToken')
   try {
+    if (
+      isLighthouse3Endpoint(connectionEndpoint) &&
+      (await resumeLighthouse3Proof(connectionEndpoint, campaignId))
+    ) {
+      await updateCachedEngagement(campaignId, 'verify', token, generation)
+      return { type: 'verify-result', ok: true, reward: 0 }
+    }
     // 验证前先尝试把短缓存里的原始捕获重放一次,避免"刚完成动作但
     // capturedActions 还没落 campaignId"时提交空 proof。
     queueRawCaptureReconcile()
@@ -2523,13 +2602,16 @@ async function verifyOnly(campaignId: string): Promise<MsgResponse> {
  */
 async function openTaskHall(): Promise<void> {
   const origin = new URL(WEB_ENDPOINT).origin
-  const url = `${WEB_ENDPOINT}/campaigns`
+  const v3 = isLighthouse3Endpoint(connectionEndpoint)
+  const url = `${WEB_ENDPOINT}/${v3 ? 'marketplace' : 'campaigns'}`
   try {
     const tabs = await chrome.tabs.query({ url: `${origin}/*` })
     const onHall = tabs.find(
-      (t) => t.id != null && (t.url ?? '').startsWith(url),
+      (t) =>
+        t.id != null && (v3 ? t.url === url : (t.url ?? '').startsWith(url)),
     )
-    const target = onHall ?? tabs.find((t) => t.id != null)
+    // New and legacy sites share an origin; never navigate another page's form.
+    const target = onHall ?? (v3 ? undefined : tabs.find((t) => t.id != null))
     if (target?.id != null) {
       await chrome.tabs.update(
         target.id,
@@ -2553,13 +2635,16 @@ async function openTaskHall(): Promise<void> {
 /** 跳该 campaign 详情页(任务观察界面)。复用 openTaskHall 的「复用已开标签」逻辑。 */
 async function openCampaignDetail(campaignId: string): Promise<void> {
   const origin = new URL(WEB_ENDPOINT).origin
-  const url = `${WEB_ENDPOINT}/campaigns/${encodeURIComponent(campaignId)}`
+  const v3 = isLighthouse3Endpoint(connectionEndpoint)
+  const url = `${WEB_ENDPOINT}/${v3 ? 'tasks/received' : 'campaigns'}/${encodeURIComponent(campaignId)}`
   try {
     const tabs = await chrome.tabs.query({ url: `${origin}/*` })
     const onDetail = tabs.find(
-      (t) => t.id != null && (t.url ?? '').startsWith(url),
+      (t) =>
+        t.id != null && (v3 ? t.url === url : (t.url ?? '').startsWith(url)),
     )
-    const target = onDetail ?? tabs.find((t) => t.id != null)
+    // Preserve unrelated tabs and unsaved forms on the shared beta origin.
+    const target = onDetail ?? (v3 ? undefined : tabs.find((t) => t.id != null))
     if (target?.id != null) {
       await chrome.tabs.update(
         target.id,
@@ -2709,7 +2794,11 @@ async function startPairing(): Promise<
   }
 
   // 开主站 connect 页
-  const url = `${WEB_ENDPOINT}/extension/connect?code=${code}`
+  const url = pairingPage(
+    WEB_ENDPOINT,
+    code,
+    isLighthouse3Endpoint(connectionEndpoint),
+  )
   try {
     const tab = await chrome.tabs.create({ url, active: true })
     pairingTabId = tab.id ?? null

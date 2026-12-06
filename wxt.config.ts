@@ -2,6 +2,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'wxt'
 // @ts-expect-error -- Node ESM release helper intentionally has no TS surface.
 import { resolveEndpointPolicy } from './scripts/verify-manifests.mjs'
+import { isLighthouse3Endpoint } from './src/lib/lighthouse3-endpoint'
 
 // ── env resolution ───────────────────────────────────────────────────
 //
@@ -34,14 +35,20 @@ export default defineConfig({
 
   manifest: () => ({
     name: 'Lighthouse',
+    ...(isLighthouse3Endpoint(API_ENDPOINT) && {
+      name: 'Lighthouse · V3 Beta',
+      key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxtNwmhgOXVsUrFmGNOP0k5jMeR6H7lYPwd0EIFGdjIxv199+VxrZjtkymcpWSjOuL6TEirb6z8qHPaaRs316umQj34KBviKDeCooKmEsUFANUT/76ez3QVYDRwO4vCBC77Pd/u/uYrdsD4Cypb4ukWXiiOpgp2U55DmlB8sKb+kzS4oe6+dgA1yiSN8fTKC3QH4WzDakFyO+WrKRXcc8q0cfuygA0eMlfcFZcsrK00iYMNYugXkWkBSQOysbtUu4YT2mlmb5YQgtJuSEEiabH2zw9/d/D5o6LvG86RKwoGrw74FBZkCo7BZ7qwfmrT2xe0NmYWdglXGpyk+048CI1QIDAQAB',
+    }),
     description: 'Complete Lighthouse engagement tasks',
     permissions: ['storage', 'alarms'],
     host_permissions: [
-      'https://x.com/*',
-      'https://twitter.com/*',
-      //       'https://www.binance.com/*',
-      API_HOST_PATTERN,
-      WEB_HOST_PATTERN,
+      ...new Set([
+        'https://x.com/*',
+        'https://twitter.com/*',
+        //       'https://www.binance.com/*',
+        API_HOST_PATTERN,
+        WEB_HOST_PATTERN,
+      ]),
     ],
     action: {
       default_title: 'Lighthouse',
