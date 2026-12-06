@@ -15,8 +15,11 @@ const DEFAULT_WEB_ENDPOINT = 'https://app.lhdao.top'
 /** Lighthouse 3.0 beta profile; the build identity (name, key) follows it. */
 export const LIGHTHOUSE3_API_ENDPOINT =
   'https://app.lhdaobeta.top/lighthouse3.0/api/v3'
+/** Lighthouse 3.0 production profile (Chrome Web Store production release, no pinned key). */
+export const LIGHTHOUSE3_PROD_API_ENDPOINT = 'https://app.lhdao.top/api/v3'
 const RELEASE_ENDPOINT_PROFILES = [
   [DEFAULT_API_ENDPOINT, DEFAULT_WEB_ENDPOINT],
+  [LIGHTHOUSE3_PROD_API_ENDPOINT, DEFAULT_WEB_ENDPOINT],
   [LIGHTHOUSE3_API_ENDPOINT, 'https://app.lhdaobeta.top/lighthouse3.0'],
   [
     'https://service.lhdaobeta.top/graphql',
