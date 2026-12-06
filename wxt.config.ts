@@ -37,6 +37,7 @@ export default defineConfig({
     name: 'Lighthouse',
     ...(isLighthouse3Endpoint(API_ENDPOINT) && {
       name: 'Lighthouse · V3 Beta',
+      externally_connectable: { matches: [WEB_HOST_PATTERN] },
       key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxtNwmhgOXVsUrFmGNOP0k5jMeR6H7lYPwd0EIFGdjIxv199+VxrZjtkymcpWSjOuL6TEirb6z8qHPaaRs316umQj34KBviKDeCooKmEsUFANUT/76ez3QVYDRwO4vCBC77Pd/u/uYrdsD4Cypb4ukWXiiOpgp2U55DmlB8sKb+kzS4oe6+dgA1yiSN8fTKC3QH4WzDakFyO+WrKRXcc8q0cfuygA0eMlfcFZcsrK00iYMNYugXkWkBSQOysbtUu4YT2mlmb5YQgtJuSEEiabH2zw9/d/D5o6LvG86RKwoGrw74FBZkCo7BZ7qwfmrT2xe0NmYWdglXGpyk+048CI1QIDAQAB',
     }),
     description: 'Complete Lighthouse engagement tasks',

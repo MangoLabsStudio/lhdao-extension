@@ -18,6 +18,7 @@ const key = (tabId: number) => `x-analytics-request:${tabId}`
 const claiming = new Set<number>()
 const retrying = new Set<number>()
 export interface CaptureRequest {
+  inline?: boolean
   windowId?: number
   phase: 'loading' | 'reading' | 'account' | 'saving' | 'retrying' | 'error'
   runId: string
@@ -60,6 +61,7 @@ export async function pendingAnalyticsCapture(
 export async function startAnalyticsCapture(
   twitterUsername: string,
   sender: chrome.runtime.MessageSender,
+  inline = false,
 ): Promise<MsgResponse> {
   const failure = (code: string): MsgResponse => ({
     type: 'x-analytics-start-result',
@@ -67,7 +69,7 @@ export async function startAnalyticsCapture(
     code,
   })
   if (
-    sender.id !== chrome.runtime.id ||
+    (!inline && sender.id !== chrome.runtime.id) ||
     sender.frameId !== 0 ||
     sender.tab?.id === undefined ||
     !isLighthouse(sender.url) ||
@@ -97,6 +99,7 @@ export async function startAnalyticsCapture(
     if (tabId === undefined) return failure('NETWORK')
     await chrome.storage.session.set({
       [key(tabId)]: {
+        inline,
         sourceTabId: sender.tab.id,
         runId: crypto.randomUUID(),
         attempt: 1,
@@ -109,6 +112,15 @@ export async function startAnalyticsCapture(
         deadline: Date.now() + 90_000,
       } satisfies CaptureRequest,
     })
+    if (inline) {
+      await chrome.alarms.create('selected-inline-expire:' + tabId, {
+        delayInMinutes: 10,
+      })
+      await chrome.tabs.update(tabId, {
+        url: 'https://x.com/i/account_analytics',
+      })
+      return { type: 'x-analytics-start-result', ok: true }
+    }
     const sourceWindow =
       sender.tab.windowId === undefined
         ? null
@@ -205,7 +217,7 @@ async function finishAnalyticsCaptureUnlocked(
   // Saving has already succeeded; closing or navigating the original tab must not turn it into a failure.
   try {
     const source = await chrome.tabs.get(request.sourceTabId)
-    if (isLighthouse(source.url)) {
+    if (!request.inline && isLighthouse(source.url)) {
       await chrome.tabs.update(request.sourceTabId, { active: true })
       if (source.windowId !== undefined)
         await chrome.windows.update(source.windowId, { focused: true })
@@ -243,8 +255,16 @@ export async function closeAnalyticsCaptureWindow(
 }
 
 export async function closeAnalyticsCaptureTab(tabId: number): Promise<void> {
-  if ((await chrome.storage.session.get(key(tabId)))[key(tabId)])
-    await cancelAnalyticsCapture(tabId)
+  const records = await chrome.storage.session.get(null)
+  for (const [name, request] of Object.entries(records)) {
+    if (
+      name.startsWith('x-analytics-request:') &&
+      request.inline &&
+      request.sourceTabId === tabId
+    )
+      await cancelAnalyticsCapture(Number(name.split(':')[1]))
+  }
+  if (records[key(tabId)]) await cancelAnalyticsCapture(tabId)
 }
 
 async function reportAnalyticsCaptureUnlocked(
@@ -316,6 +336,14 @@ async function analyticsWindowActionUnlocked(
       chrome.runtime.getURL(`analytics-capture.html?tabId=${tabId}`)
   )
     return failure
+  return retryOrShowAnalytics(tabId, action)
+}
+
+async function retryOrShowAnalytics(
+  tabId: number,
+  action: 'retry' | 'auto-retry' | 'show-page',
+): Promise<MsgResponse> {
+  const failure: MsgResponse = { type: 'x-analytics-start-result', ok: false }
   if (retrying.has(tabId)) return failure
   retrying.add(tabId)
   const request = await pendingAnalyticsCapture(tabId)
@@ -450,4 +478,42 @@ export function retainAnalyticsSave(
   return withSession(tabId, () =>
     retainAnalyticsSaveUnlocked(tabId, runId, payload),
   )
+}
+
+export async function inlineAnalyticsStatus(
+  sourceTabId: number,
+  username: string,
+  retry: boolean,
+) {
+  const records = await chrome.storage.session.get(null)
+  for (const [key, value] of Object.entries(records)) {
+    if (!key.startsWith('x-analytics-request:')) continue
+    const request = value as CaptureRequest
+    if (!request.inline || request.sourceTabId !== sourceTabId) continue
+    const tabId = Number(key.split(':')[1])
+    if (
+      request.expiresAt <= Date.now() ||
+      request.twitterUsername !== username.toLowerCase()
+    ) {
+      await cancelAnalyticsCapture(tabId)
+      continue
+    }
+    const expired = request.deadline <= Date.now()
+    if (retry || request.phase === 'retrying' || expired) {
+      const result = await withSession(tabId, () =>
+        retryOrShowAnalytics(tabId, retry ? 'retry' : 'auto-retry'),
+      )
+      if (result.type === 'ack') return 'loading'
+    }
+    return expired && request.phase !== 'retrying' ? 'error' : request.phase
+  }
+  return null
+}
+
+export async function expireInlineAnalytics(tabId: number) {
+  await withSession(tabId, async () => {
+    const record = (await chrome.storage.session.get(key(tabId)))[key(tabId)]
+    if (record?.inline && record.expiresAt <= Date.now())
+      await cancelAnalyticsCaptureUnlocked(tabId)
+  })
 }

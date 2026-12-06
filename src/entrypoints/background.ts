@@ -99,6 +99,8 @@ import {
   reportAnalyticsCapture,
   retainAnalyticsSave,
   startAnalyticsCapture,
+  inlineAnalyticsStatus,
+  expireInlineAnalytics,
 } from '@/lib/x-analytics-auto-capture'
 import type {
   // MsgRequest, // Binance Square handler disabled
@@ -342,6 +344,54 @@ export default defineBackground(() => {
   chrome.tabs.onRemoved.addListener((id) => {
     void closeAnalyticsCaptureTab(id).catch(() => {})
   })
+
+  if (isLighthouse3Endpoint(connectionEndpoint)) {
+    chrome.alarms.onAlarm.addListener((alarm) => {
+      if (alarm.name.startsWith('selected-inline-expire:'))
+        void expireInlineAnalytics(Number(alarm.name.split(':')[1])).catch(
+          () => {},
+        )
+    })
+    const busy = new Set<number>()
+    chrome.runtime.onMessageExternal.addListener((msg, sender, reply) => {
+      const tabId = sender.tab?.id
+      const prefix = WEB_ENDPOINT.replace(/\/$/, '') + '/'
+      if (
+        sender.id ||
+        sender.frameId !== 0 ||
+        tabId === undefined ||
+        !sender.url?.startsWith(prefix) ||
+        !sender.tab?.url?.startsWith(prefix) ||
+        msg?.channel !== 'lh3-selected' ||
+        !/^[a-zA-Z0-9_]{1,15}$/.test(msg.username ?? '')
+      )
+        return
+      const handle = async () => {
+        if (msg.action === 'status')
+          return {
+            protocol: 1,
+            code: msg.pair && completedPair === msg.pair ? 'PAIRED' : undefined,
+            connected: !!(await localStore.get('apiToken')),
+            phase: await inlineAnalyticsStatus(tabId, msg.username, false),
+          }
+        if (busy.has(tabId)) return { error: 'BUSY' }
+        busy.add(tabId)
+        try {
+          if (msg.action === 'pair') return await startPairing(true)
+          if (msg.action === 'start') {
+            if (await inlineAnalyticsStatus(tabId, msg.username, true))
+              return { ok: true }
+            return await startAnalyticsCapture(msg.username, sender, true)
+          }
+          return { error: 'INVALID_REQUEST' }
+        } finally {
+          busy.delete(tabId)
+        }
+      }
+      void handle().then(reply, () => reply({ error: 'NETWORK' }))
+      return true
+    })
+  }
 
   onMessage(async (req, sender): Promise<MsgResponse> => {
     if (req.type === 'x-analytics-progress')
@@ -2678,6 +2728,7 @@ async function openCampaignDetail(campaignId: string): Promise<void> {
 //                          waiting ─cancel→        cancelled
 //                          any  ─exception→        error
 
+let completedPair: string | undefined
 let pairingState: PairingState = { kind: 'idle' }
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let timeoutTimer: ReturnType<typeof setTimeout> | null = null
@@ -2749,9 +2800,9 @@ function scheduleReset(): void {
   }, PAIRING_RESET_DELAY_MS)
 }
 
-async function startPairing(): Promise<
-  { ok: true; code: string } | { ok: false; reason: string }
-> {
+async function startPairing(
+  inline = false,
+): Promise<{ ok: true; code: string } | { ok: false; reason: string }> {
   // 先清旧的(用户连点两次 / 上次没走完)
   if (pairingState.kind === 'waiting') {
     clearPairingTimers()
@@ -2800,8 +2851,10 @@ async function startPairing(): Promise<
     isLighthouse3Endpoint(connectionEndpoint),
   )
   try {
-    const tab = await chrome.tabs.create({ url, active: true })
-    pairingTabId = tab.id ?? null
+    if (!inline) {
+      const tab = await chrome.tabs.create({ url, active: true })
+      pairingTabId = tab.id ?? null
+    }
   } catch (e) {
     const reason = `Failed to open authorization page: ${(e as Error).message}`
     setPairingState({ kind: 'error', reason })
@@ -2835,7 +2888,9 @@ async function pollPairingOnce(code: string): Promise<void> {
 
     if (status === 'READY' && token) {
       clearPairingTimers()
+      if (pairingState.kind !== 'waiting' || pairingState.code !== code) return
       await localStore.set('apiToken', token)
+      completedPair = code
       await closePairingTab()
       setPairingState({ kind: 'success' })
       scheduleReset()
