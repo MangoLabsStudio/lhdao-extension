@@ -486,3 +486,15 @@ test('accepts the v3 beta profile with one shared API/Web origin', async () => {
   await assert.doesNotReject(verifyManifestDirectory(await manifestDirectory(manifest), { environment }))
   await assert.rejects(verifyManifestDirectory(await manifestDirectory({ ...manifest, permissions: ['storage', 'alarms', 'debugger'] }), { environment }), /permissions.*unexpected/)
 })
+
+test('store v3 accepts only the production page for external messages', async () => {
+  const environment = { WXT_API_ENDPOINT: 'https://app.lhdao.top/api/v3', WXT_WEB_ENDPOINT: 'https://app.lhdao.top' }
+  const verify = async (externally_connectable: object) =>
+    verifyManifestDirectory(await manifestDirectory(validManifest({
+      host_permissions: PRODUCTION_HOSTS.filter(host => !host.includes('service.')),
+      externally_connectable,
+    })), { environment })
+  await verify({ matches: ['https://app.lhdao.top/*'] })
+  for (const bridge of [{}, { matches: ['https://app.lhdaobeta.top/*'] }, { matches: ['https://app.lhdao.top/*'], ids: ['*'] }])
+    await assert.rejects(verify(bridge))
+})

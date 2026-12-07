@@ -24,8 +24,9 @@ vi.mock('../request-signing', () => ({
 afterEach(() => vi.unstubAllGlobals())
 const endpoint = 'https://app.lhdaobeta.top/lighthouse3.0/api/v3'
 describe('legacy plugin v3 connection', () => {
-  it('only opts in the exact new beta endpoint', () => {
+  it('only opts in the exact production and beta v3 endpoints', () => {
     expect(isLighthouse3Endpoint(endpoint)).toBe(true)
+    expect(isLighthouse3Endpoint('https://app.lhdao.top/api/v3')).toBe(true)
     for (const value of [
       'https://service.lhdaobeta.top/graphql',
       endpoint + '/',

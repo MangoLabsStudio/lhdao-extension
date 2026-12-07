@@ -17,6 +17,7 @@ const DEFAULT_API_ENDPOINT = 'https://service.lhdao.top/graphql'
 const DEFAULT_WEB_ENDPOINT = 'https://app.lhdao.top'
 const RELEASE_ENDPOINT_PROFILES = [
   [DEFAULT_API_ENDPOINT, DEFAULT_WEB_ENDPOINT],
+  ['https://app.lhdao.top/api/v3', DEFAULT_WEB_ENDPOINT],
   ['https://app.lhdaobeta.top/lighthouse3.0/api/v3', 'https://app.lhdaobeta.top/lighthouse3.0'],
   [
     'https://service.lhdaobeta.top/graphql',
@@ -232,7 +233,7 @@ function assertApprovedPageMatches(label, matches, approvedPageMatches) {
   }
 }
 
-function assertApprovedPageSurfaces(manifest, approvedPageMatches) {
+function assertApprovedPageSurfaces(manifest, approvedPageMatches, bridgeOrigin) {
   for (const contentScript of manifest.content_scripts ?? []) {
     assertApprovedPageMatches(
       'content_scripts.matches',
@@ -247,9 +248,13 @@ function assertApprovedPageSurfaces(manifest, approvedPageMatches) {
       approvedPageMatches,
     )
   }
+  if (bridgeOrigin) {
+    assertExactStringSet('externally_connectable.matches', manifest.externally_connectable?.matches, [bridgeOrigin])
+  }
   for (const [key, value] of Object.entries(
     manifest.externally_connectable ?? {},
   )) {
+    if (bridgeOrigin && key === 'matches') continue
     const populated = Array.isArray(value)
       ? value
       : value === undefined || value === null || value === false
@@ -308,7 +313,7 @@ export async function verifyManifestDirectory(directory, options = {}) {
   assertExactStringSet(
     'host_permissions',
     manifest.host_permissions,
-    expectedHostPermissions,
+    [...new Set(expectedHostPermissions)],
   )
   assertExactStringSet(
     'optional_host_permissions',
@@ -320,16 +325,26 @@ export async function verifyManifestDirectory(directory, options = {}) {
     const exists = await stat(resolve(absoluteDirectory, name)).then(() => true, () => false)
     if (exists) throw new Error(`Removed product artifact packaged: ${name}`)
   }
-  assertApprovedPageSurfaces(manifest, approvedPageMatches)
+  const isV3 = endpointPolicy.apiEndpoint.endsWith('/api/v3')
+  if (endpointPolicy.apiEndpoint === 'https://app.lhdao.top/api/v3' && manifest.key)
+    throw new Error('The store assigns the production extension key')
+  const requiresBridge = endpointPolicy.apiEndpoint === 'https://app.lhdao.top/api/v3'
+  const hasBridge = isV3 && manifest.externally_connectable !== undefined
+  assertApprovedPageSurfaces(manifest, approvedPageMatches, requiresBridge || hasBridge ? endpointPolicy.webHostPattern : null)
   return { directory: absoluteDirectory, manifestPath }
 }
 
 export async function verifyManifests(
   directories = DEFAULT_OUTPUT_DIRECTORIES,
+  chromeStore = false,
 ) {
   const results = []
   for (const [index, directory] of directories.entries()) {
-    results.push(await verifyManifestDirectory(directory, ['chrome', 'edge', 'firefox'][index]))
+    const browser = ['chrome', 'edge', 'firefox'][index]
+    const options = chromeStore && browser === 'chrome'
+      ? { browser, environment: { WXT_API_ENDPOINT: 'https://app.lhdao.top/api/v3', WXT_WEB_ENDPOINT: DEFAULT_WEB_ENDPOINT } }
+      : { browser }
+    results.push(await verifyManifestDirectory(directory, options))
   }
   return results
 }
@@ -358,9 +373,10 @@ export async function verifyPackageScripts(
 }
 
 async function main() {
-  const directories = resolveRequestedDirectories(process.argv.slice(2))
+  const args = process.argv.slice(2)
+  const directories = resolveRequestedDirectories(args.filter(arg => arg !== '--chrome-store'))
   await verifyPackageScripts()
-  await verifyManifests(directories)
+  await verifyManifests(directories, args.includes('--chrome-store'))
 }
 
 const invokedPath = process.argv[1]

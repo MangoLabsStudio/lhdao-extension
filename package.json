@@ -1,6 +1,6 @@
 {
   "name": "lhdao-extension",
-  "version": "0.4.25",
+  "version": "0.4.26",
   "description": "Lighthouse browser extension — complete engagement tasks",
   "private": true,
   "type": "module",
@@ -11,6 +11,7 @@
     "build:firefox": "wxt build -b firefox --mv3",
     "build:edge": "wxt build -b edge",
     "zip": "wxt zip",
+    "zip:store": "WXT_API_ENDPOINT=https://app.lhdao.top/api/v3 WXT_WEB_ENDPOINT=https://app.lhdao.top wxt zip",
     "zip:edge": "wxt zip -b edge",
     "zip:firefox": "wxt zip -b firefox --mv3",
     "compile": "wxt prepare",
